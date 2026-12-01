@@ -60,7 +60,9 @@ export async function GET(request: Request) {
       verified: t.verified !== undefined ? t.verified : true
     }))
 
-    return NextResponse.json(formattedTutors)
+    return NextResponse.json(formattedTutors, {
+      headers: { 'Cache-Control': 'no-store, max-age=0' }
+    })
   } catch (error) {
     console.error('Error fetching public tutors:', error)
     return NextResponse.json([])

@@ -429,43 +429,126 @@ export async function getAllTransactions() {
 
 // ------------------- VETTED EDUCATORS / TUTORS -------------------
 
+function isDbConnectionError(err: any): boolean {
+  const name = err?.name || ''
+  const code = err?.code || ''
+  const msg = String(err?.message || '')
+  return (
+    name === 'PrismaClientInitializationError' ||
+    code === 'P1001' ||
+    code === 'P1002' ||
+    msg.includes("Can't reach database server") ||
+    msg.includes('ECONNREFUSED') ||
+    msg.includes('ENOTFOUND')
+  )
+}
+
+function mapDbTutorRecord(t: any) {
+  const subjects = Array.isArray(t.subjects) && t.subjects.length > 0 ? t.subjects : ['Mathematics']
+  const levels = Array.isArray(t.levels) && t.levels.length > 0 ? t.levels : ['Primary']
+  const curricula = Array.isArray(t.curricula) && t.curricula.length > 0 ? t.curricula : ['Loyola Jesuit']
+  const hourlyRate = t.hourlyRate ?? 25000
+  const specialty =
+    t.qualifications && typeof t.qualifications === 'object' && !Array.isArray(t.qualifications) && t.qualifications.specialty
+      ? t.qualifications.specialty
+      : 'Loyola Jesuit & Junior WAEC Specialist'
+
+  return {
+    id: t.id,
+    profileId: t.profile?.id || t.id,
+    name: t.profile ? `${t.profile.firstName} ${t.profile.lastName}`.trim() : 'Tutor',
+    specialty,
+    email: t.profile?.email || 'N/A',
+    phone: t.profile?.phone || 'N/A',
+    avatar: t.profile?.avatarUrl || '/founder.jpg',
+    bio: t.bio || '',
+    subject: subjects.join(', '),
+    grade: levels.join(', '),
+    curriculum: curricula.join(' / '),
+    subjects,
+    levels,
+    curricula,
+    hourlyRate,
+    fee: `₦${hourlyRate.toLocaleString()}/hr`,
+    rating: t.rating ?? 5.0,
+    totalReviews: t.totalReviews ?? 1,
+    verified: t.verified !== undefined ? t.verified : true,
+    status: t.status || 'active',
+    createdAt: t.profile?.createdAt?.toISOString?.() || new Date().toISOString()
+  }
+}
+
 export async function getAllTutors(filterStatus?: string) {
-  const store = getLocalStore()
   let dbTutors: any[] = []
+  let dbOnline = false
 
   try {
     const tutors = await db.tutorProfile.findMany({
       include: { profile: true },
-      orderBy: { rating: 'desc' }
+      orderBy: [{ rating: 'desc' }, { id: 'asc' }]
     })
-
-    dbTutors = tutors.map((t: any) => ({
-      id: t.id,
-      profileId: t.profile?.id || t.id,
-      name: t.profile ? `${t.profile.firstName} ${t.profile.lastName}`.trim() : 'Tutor',
-      specialty: t.qualifications?.specialty || 'Loyola Jesuit & Junior WAEC Specialist',
-      email: t.profile?.email || 'N/A',
-      phone: t.profile?.phone || 'N/A',
-      avatar: t.profile?.avatarUrl || '/founder.jpg',
-      bio: t.bio || '',
-      subject: t.subjects?.[0] || 'Mathematics',
-      grade: t.levels?.[0] || 'Primary',
-      curriculum: t.curricula?.[0] || 'Loyola Jesuit',
-      subjects: t.subjects || ['Mathematics'],
-      levels: t.levels || ['Primary'],
-      curricula: t.curricula || ['Loyola Jesuit'],
-      hourlyRate: t.hourlyRate || 25000,
-      fee: `₦${(t.hourlyRate || 25000).toLocaleString()}/hr`,
-      rating: t.rating || 5.0,
-      totalReviews: t.totalReviews || 1,
-      verified: t.verified !== undefined ? t.verified : true,
-      status: t.status || 'active',
-      createdAt: t.profile?.createdAt?.toISOString?.() || new Date().toISOString()
-    }))
+    dbOnline = true
+    dbTutors = tutors.map(mapDbTutorRecord)
   } catch (e) {
     // DB offline or unreachable, fallback to file & in-memory store
   }
 
+  if (dbOnline) {
+    // If database is reachable and empty, seed default tutors once so they are real editable DB rows
+    if (dbTutors.length === 0) {
+      for (const def of DEFAULT_STORED_TUTORS) {
+        try {
+          const splitName = def.name.trim().split(/\s+/)
+          const firstName = splitName[0] || 'Tutor'
+          const lastName = splitName.slice(1).join(' ') || ''
+          const existingProfile = await db.profile.findUnique({ where: { email: def.email } })
+          if (!existingProfile) {
+            const created = await db.profile.create({
+              data: {
+                clerkId: `clerk_${def.id}_${Date.now()}`,
+                role: 'tutor',
+                firstName,
+                lastName,
+                email: def.email,
+                phone: def.phone || null,
+                avatarUrl: def.avatar,
+                tutorProfile: {
+                  create: {
+                    bio: def.bio,
+                    subjects: def.subjects,
+                    levels: def.levels,
+                    curricula: def.curricula,
+                    hourlyRate: def.hourlyRate,
+                    rating: def.rating,
+                    totalReviews: def.totalReviews,
+                    verified: def.verified,
+                    status: def.status,
+                    qualifications: { specialty: def.specialty }
+                  }
+                }
+              },
+              include: { tutorProfile: true }
+            })
+            if (created.tutorProfile) {
+              dbTutors.push(mapDbTutorRecord({ ...created.tutorProfile, profile: created }))
+            }
+          }
+        } catch (seedErr) {
+          console.warn('Auto-seed default tutor notice:', seedErr)
+        }
+      }
+    }
+
+    if (dbTutors.length > 0) {
+      let result = dbTutors
+      if (filterStatus && filterStatus !== 'All') {
+        result = result.filter(t => t.status === filterStatus)
+      }
+      return result
+    }
+  }
+
+  const store = getLocalStore()
   const map = new Map<string, any>()
   for (const t of DEFAULT_STORED_TUTORS) {
     map.set(t.id, { ...t })
@@ -474,9 +557,6 @@ export async function getAllTutors(filterStatus?: string) {
     if (t && t.id) map.set(t.id, { ...t })
   }
   for (const t of store.tutors || []) {
-    if (t && t.id) map.set(t.id, { ...t })
-  }
-  for (const t of dbTutors) {
     if (t && t.id) map.set(t.id, { ...t })
   }
 
@@ -514,13 +594,13 @@ export async function saveTutor(data: {
     profileId: tutorId,
     name: data.name.trim(),
     specialty,
-    email: data.email.trim(),
+    email: data.email.trim().toLowerCase(),
     phone: data.phone?.trim() || '',
     avatar: data.avatar || '/founder.jpg',
     bio: data.bio || '',
-    subject: subjects[0] || 'Mathematics',
-    grade: levels[0] || 'Primary',
-    curriculum: curricula[0] || 'Loyola Jesuit',
+    subject: subjects.join(', '),
+    grade: levels.join(', '),
+    curriculum: curricula.join(' / '),
     subjects,
     levels,
     curricula,
@@ -533,27 +613,61 @@ export async function saveTutor(data: {
     createdAt: new Date().toISOString()
   }
 
-  if (!inMemoryStore.tutors) inMemoryStore.tutors = [...DEFAULT_STORED_TUTORS]
-  inMemoryStore.tutors.unshift(newTutor)
-
-  const store = getLocalStore()
-  if (!store.tutors) store.tutors = [...DEFAULT_STORED_TUTORS]
-  store.tutors.unshift(newTutor)
-  saveLocalStore(store)
-
   try {
-    const splitName = newTutor.name.split(' ')
+    const splitName = newTutor.name.split(/\s+/)
     const firstName = splitName[0] || 'Tutor'
     const lastName = splitName.slice(1).join(' ') || ''
+    const targetEmail = newTutor.email || `${tutorId}@mokafor.com`
 
-    await db.profile.create({
+    const existingByEmail = await db.profile.findUnique({
+      where: { email: targetEmail },
+      include: { tutorProfile: true }
+    })
+
+    if (existingByEmail?.tutorProfile) {
+      return { success: false, error: `An educator with email "${targetEmail}" already exists.` }
+    }
+
+    if (existingByEmail) {
+      const updated = await db.profile.update({
+        where: { id: existingByEmail.id },
+        data: {
+          role: 'tutor',
+          firstName,
+          lastName,
+          phone: newTutor.phone || null,
+          avatarUrl: newTutor.avatar,
+          tutorProfile: {
+            create: {
+              bio: newTutor.bio,
+              subjects: newTutor.subjects,
+              levels: newTutor.levels,
+              curricula: newTutor.curricula,
+              hourlyRate: newTutor.hourlyRate,
+              rating: newTutor.rating,
+              totalReviews: newTutor.totalReviews,
+              verified: newTutor.verified,
+              status: newTutor.status,
+              qualifications: { specialty: newTutor.specialty }
+            }
+          }
+        },
+        include: { tutorProfile: true }
+      })
+      return {
+        success: true,
+        tutor: mapDbTutorRecord({ ...updated.tutorProfile, profile: updated })
+      }
+    }
+
+    const created = await db.profile.create({
       data: {
         id: tutorId,
         clerkId: `clerk_${tutorId}`,
         role: 'tutor',
         firstName,
         lastName,
-        email: newTutor.email || `${tutorId}@mokafor.com`,
+        email: targetEmail,
         phone: newTutor.phone || null,
         avatarUrl: newTutor.avatar,
         tutorProfile: {
@@ -570,16 +684,225 @@ export async function saveTutor(data: {
             qualifications: { specialty: newTutor.specialty }
           }
         }
-      }
+      },
+      include: { tutorProfile: true }
     })
-  } catch (err) {
-    console.warn('PostgreSQL write fallback active for tutor:', err)
+
+    return {
+      success: true,
+      tutor: mapDbTutorRecord({ ...created.tutorProfile, profile: created })
+    }
+  } catch (err: any) {
+    if (!isDbConnectionError(err)) {
+      console.error('PostgreSQL error saving tutor:', err)
+      return { success: false, error: err?.message || 'Failed to save educator to database.' }
+    }
+    console.warn('PostgreSQL offline fallback active for saveTutor:', err?.message)
   }
+
+  if (!inMemoryStore.tutors) inMemoryStore.tutors = [...DEFAULT_STORED_TUTORS]
+  inMemoryStore.tutors.unshift(newTutor)
+
+  const store = getLocalStore()
+  if (!store.tutors) store.tutors = [...DEFAULT_STORED_TUTORS]
+  store.tutors.unshift(newTutor)
+  saveLocalStore(store)
 
   return { success: true, tutor: newTutor }
 }
 
 export async function updateTutor(id: string, data: any) {
+  const parseList = (val: any, fallback: string[]) => {
+    if (val === undefined) return fallback
+    if (Array.isArray(val)) return val.map((s: any) => String(s).trim()).filter(Boolean)
+    return String(val).split(',').map((s: string) => s.trim()).filter(Boolean)
+  }
+
+  // Attempt PostgreSQL update first
+  try {
+    let dbTutor = await db.tutorProfile.findUnique({
+      where: { id },
+      include: { profile: true }
+    })
+
+    if (!dbTutor) {
+      const dbProfile = await db.profile.findUnique({
+        where: { id },
+        include: { tutorProfile: true }
+      })
+      if (dbProfile) {
+        dbTutor = dbProfile.tutorProfile
+          ? { ...dbProfile.tutorProfile, profile: dbProfile }
+          : null
+      }
+    }
+
+    // Also resolve by email if editing a legacy fallback ID (e.g. 'tutor-mark-okafor')
+    if (!dbTutor && data.email) {
+      const cleanEmail = String(data.email).trim().toLowerCase()
+      const byEmail = await db.profile.findUnique({
+        where: { email: cleanEmail },
+        include: { tutorProfile: true }
+      })
+      if (byEmail) {
+        if (byEmail.tutorProfile) {
+          dbTutor = { ...byEmail.tutorProfile, profile: byEmail }
+        } else {
+          // Promote existing profile to tutor with provided data
+          const nameStr = data.name !== undefined ? String(data.name).trim() : `${byEmail.firstName} ${byEmail.lastName}`.trim()
+          const splitName = nameStr.split(/\s+/)
+          const updatedProfile = await db.profile.update({
+            where: { id: byEmail.id },
+            data: {
+              role: 'tutor',
+              firstName: splitName[0] || byEmail.firstName,
+              lastName: splitName.slice(1).join(' '),
+              phone: data.phone !== undefined ? (String(data.phone).trim() || null) : byEmail.phone,
+              avatarUrl: data.avatar !== undefined ? data.avatar : byEmail.avatarUrl,
+              tutorProfile: {
+                create: {
+                  bio: data.bio ?? '',
+                  subjects: parseList(data.subjects, ['Mathematics']),
+                  levels: parseList(data.levels, ['Primary']),
+                  curricula: parseList(data.curricula, ['Loyola Jesuit']),
+                  hourlyRate: data.hourlyRate !== undefined ? Number(data.hourlyRate) : 25000,
+                  rating: data.rating !== undefined ? Number(data.rating) : 5.0,
+                  verified: data.verified !== undefined ? Boolean(data.verified) : true,
+                  status: data.status ?? 'active',
+                  qualifications: { specialty: data.specialty || 'Loyola Jesuit & Junior WAEC Specialist' }
+                }
+              }
+            },
+            include: { tutorProfile: true }
+          })
+          return {
+            success: true,
+            tutor: mapDbTutorRecord({ ...updatedProfile.tutorProfile, profile: updatedProfile })
+          }
+        }
+      }
+    }
+
+    if (dbTutor && dbTutor.profile) {
+      const targetProfileId = dbTutor.profile.id
+      const existingMapped = mapDbTutorRecord(dbTutor)
+
+      const nextName = data.name !== undefined ? String(data.name).trim() : existingMapped.name
+      const splitName = (nextName || 'Tutor').split(/\s+/)
+      const firstName = splitName[0] || 'Tutor'
+      const lastName = splitName.slice(1).join(' ') || ''
+
+      const nextEmail =
+        data.email !== undefined && String(data.email).trim() !== ''
+          ? String(data.email).trim().toLowerCase()
+          : dbTutor.profile.email
+
+      // Guard against duplicate email on a different profile
+      if (nextEmail !== dbTutor.profile.email) {
+        const conflict = await db.profile.findUnique({ where: { email: nextEmail } })
+        if (conflict && conflict.id !== targetProfileId) {
+          return { success: false, error: `Another account already uses the email "${nextEmail}".` }
+        }
+      }
+
+      const nextPhone =
+        data.phone !== undefined
+          ? (String(data.phone).trim() || null)
+          : dbTutor.profile.phone
+      const nextAvatar = data.avatar !== undefined ? data.avatar : dbTutor.profile.avatarUrl
+      const nextBio = data.bio !== undefined ? data.bio : existingMapped.bio
+      const nextSubjects = parseList(data.subjects, existingMapped.subjects)
+      const nextLevels = parseList(data.levels, existingMapped.levels)
+      const nextCurricula = parseList(data.curricula, existingMapped.curricula)
+      const nextRate = data.hourlyRate !== undefined ? Number(data.hourlyRate) : existingMapped.hourlyRate
+      const nextRating = data.rating !== undefined ? Number(data.rating) : existingMapped.rating
+      const nextVerified = data.verified !== undefined ? Boolean(data.verified) : existingMapped.verified
+      const nextStatus = data.status !== undefined ? data.status : existingMapped.status
+      const nextSpecialty = data.specialty !== undefined ? data.specialty : existingMapped.specialty
+
+      const existingQuals =
+        dbTutor.qualifications && typeof dbTutor.qualifications === 'object' && !Array.isArray(dbTutor.qualifications)
+          ? dbTutor.qualifications
+          : {}
+
+      const updatedProfile = await db.profile.update({
+        where: { id: targetProfileId },
+        data: {
+          firstName,
+          lastName,
+          email: nextEmail,
+          phone: nextPhone,
+          avatarUrl: nextAvatar,
+          tutorProfile: {
+            update: {
+              bio: nextBio,
+              subjects: nextSubjects,
+              levels: nextLevels,
+              curricula: nextCurricula,
+              hourlyRate: nextRate,
+              rating: nextRating,
+              verified: nextVerified,
+              status: nextStatus,
+              qualifications: { ...existingQuals, specialty: nextSpecialty }
+            }
+          }
+        },
+        include: { tutorProfile: true }
+      })
+
+      return {
+        success: true,
+        tutor: mapDbTutorRecord({ ...updatedProfile.tutorProfile, profile: updatedProfile })
+      }
+    }
+
+    // If not in DB at all (e.g. legacy fallback ID), create it in DB
+    const fallbackExisting = DEFAULT_STORED_TUTORS.find(t => t.id === id)
+    const createName = data.name !== undefined ? String(data.name).trim() : (fallbackExisting?.name || 'Educator')
+    const createEmail =
+      data.email !== undefined && String(data.email).trim() !== ''
+        ? String(data.email).trim().toLowerCase()
+        : (fallbackExisting?.email || `${id}@mokafor.com`)
+    const splitName = createName.split(/\s+/)
+    const created = await db.profile.create({
+      data: {
+        clerkId: `clerk_${id}_${Date.now()}`,
+        role: 'tutor',
+        firstName: splitName[0] || 'Tutor',
+        lastName: splitName.slice(1).join(' ') || '',
+        email: createEmail,
+        phone: data.phone !== undefined ? (String(data.phone).trim() || null) : (fallbackExisting?.phone || null),
+        avatarUrl: data.avatar !== undefined ? data.avatar : (fallbackExisting?.avatar || '/founder.jpg'),
+        tutorProfile: {
+          create: {
+            bio: data.bio !== undefined ? data.bio : (fallbackExisting?.bio || ''),
+            subjects: parseList(data.subjects, fallbackExisting?.subjects || ['Mathematics']),
+            levels: parseList(data.levels, fallbackExisting?.levels || ['Primary']),
+            curricula: parseList(data.curricula, fallbackExisting?.curricula || ['Loyola Jesuit']),
+            hourlyRate: data.hourlyRate !== undefined ? Number(data.hourlyRate) : (fallbackExisting?.hourlyRate || 25000),
+            rating: data.rating !== undefined ? Number(data.rating) : (fallbackExisting?.rating || 5.0),
+            verified: data.verified !== undefined ? Boolean(data.verified) : (fallbackExisting?.verified ?? true),
+            status: data.status !== undefined ? data.status : (fallbackExisting?.status || 'active'),
+            qualifications: { specialty: data.specialty || fallbackExisting?.specialty || 'Loyola Jesuit & Junior WAEC Specialist' }
+          }
+        }
+      },
+      include: { tutorProfile: true }
+    })
+
+    return {
+      success: true,
+      tutor: mapDbTutorRecord({ ...created.tutorProfile, profile: created })
+    }
+  } catch (err: any) {
+    if (!isDbConnectionError(err)) {
+      console.error('PostgreSQL error updating tutor:', err)
+      return { success: false, error: err?.message || 'Failed to update educator in database.' }
+    }
+    console.warn('PostgreSQL offline fallback active for updateTutor:', err?.message)
+  }
+
+  // Offline / local store fallback
   const store = getLocalStore()
   if (!store.tutors) store.tutors = [...DEFAULT_STORED_TUTORS]
   if (!inMemoryStore.tutors) inMemoryStore.tutors = [...DEFAULT_STORED_TUTORS]
@@ -589,9 +912,9 @@ export async function updateTutor(id: string, data: any) {
     existing = DEFAULT_STORED_TUTORS.find(t => t.id === id)
   }
 
-  const subjects = data.subjects ? (Array.isArray(data.subjects) ? data.subjects : data.subjects.split(',').map((s: string) => s.trim()).filter(Boolean)) : existing?.subjects || ['Mathematics']
-  const levels = data.levels ? (Array.isArray(data.levels) ? data.levels : data.levels.split(',').map((s: string) => s.trim()).filter(Boolean)) : existing?.levels || ['Primary']
-  const curricula = data.curricula ? (Array.isArray(data.curricula) ? data.curricula : data.curricula.split(',').map((s: string) => s.trim()).filter(Boolean)) : existing?.curricula || ['Loyola Jesuit']
+  const subjects = parseList(data.subjects, existing?.subjects || ['Mathematics'])
+  const levels = parseList(data.levels, existing?.levels || ['Primary'])
+  const curricula = parseList(data.curricula, existing?.curricula || ['Loyola Jesuit'])
   const hourlyRate = data.hourlyRate !== undefined ? Number(data.hourlyRate) : existing?.hourlyRate || 25000
 
   const updatedTutor = {
@@ -604,9 +927,9 @@ export async function updateTutor(id: string, data: any) {
     phone: data.phone !== undefined ? data.phone.trim() : (existing?.phone || ''),
     avatar: data.avatar !== undefined ? data.avatar : (existing?.avatar || '/founder.jpg'),
     bio: data.bio !== undefined ? data.bio : (existing?.bio || ''),
-    subject: subjects[0] || 'Mathematics',
-    grade: levels[0] || 'Primary',
-    curriculum: curricula[0] || 'Loyola Jesuit',
+    subject: subjects.join(', '),
+    grade: levels.join(', '),
+    curriculum: curricula.join(' / '),
     subjects,
     levels,
     curricula,
@@ -628,55 +951,30 @@ export async function updateTutor(id: string, data: any) {
   else store.tutors.unshift(updatedTutor)
   saveLocalStore(store)
 
-  try {
-    const splitName = (updatedTutor.name || '').split(' ')
-    const firstName = splitName[0] || 'Tutor'
-    const lastName = splitName.slice(1).join(' ') || ''
-
-    await db.profile.update({
-      where: { id: updatedTutor.profileId || id },
-      data: {
-        firstName,
-        lastName,
-        email: updatedTutor.email,
-        phone: updatedTutor.phone,
-        avatarUrl: updatedTutor.avatar,
-        tutorProfile: {
-          upsert: {
-            create: {
-              bio: updatedTutor.bio,
-              subjects: updatedTutor.subjects,
-              levels: updatedTutor.levels,
-              curricula: updatedTutor.curricula,
-              hourlyRate: updatedTutor.hourlyRate,
-              rating: updatedTutor.rating,
-              verified: updatedTutor.verified,
-              status: updatedTutor.status,
-              qualifications: { specialty: updatedTutor.specialty }
-            },
-            update: {
-              bio: updatedTutor.bio,
-              subjects: updatedTutor.subjects,
-              levels: updatedTutor.levels,
-              curricula: updatedTutor.curricula,
-              hourlyRate: updatedTutor.hourlyRate,
-              rating: updatedTutor.rating,
-              verified: updatedTutor.verified,
-              status: updatedTutor.status,
-              qualifications: { specialty: updatedTutor.specialty }
-            }
-          }
-        }
-      }
-    })
-  } catch (err) {
-    console.warn('PostgreSQL update fallback active for tutor:', err)
-  }
-
   return { success: true, tutor: updatedTutor }
 }
 
 export async function deleteTutor(id: string) {
+  try {
+    const existingTutor = await db.tutorProfile.findUnique({ where: { id } })
+    if (existingTutor) {
+      await db.tutorProfile.delete({ where: { id } })
+      await db.profile.delete({ where: { id } }).catch(() => {})
+      return { success: true, message: 'Tutor deleted successfully' }
+    }
+    const existingProfile = await db.profile.findUnique({ where: { id } })
+    if (existingProfile) {
+      await db.profile.delete({ where: { id } })
+      return { success: true, message: 'Tutor deleted successfully' }
+    }
+  } catch (err: any) {
+    if (!isDbConnectionError(err)) {
+      console.error('PostgreSQL error deleting tutor:', err)
+      return { success: false, error: err?.message || 'Failed to delete educator from database.' }
+    }
+    console.warn('PostgreSQL offline fallback active for deleteTutor:', err?.message)
+  }
+
   const store = getLocalStore()
   if (!store.tutors) store.tutors = [...DEFAULT_STORED_TUTORS]
   if (!inMemoryStore.tutors) inMemoryStore.tutors = [...DEFAULT_STORED_TUTORS]
@@ -684,13 +982,6 @@ export async function deleteTutor(id: string) {
   store.tutors = store.tutors.filter((t: any) => t.id !== id)
   inMemoryStore.tutors = inMemoryStore.tutors.filter((t: any) => t.id !== id)
   saveLocalStore(store)
-
-  try {
-    await db.tutorProfile.delete({ where: { id } }).catch(() => {})
-    await db.profile.delete({ where: { id } }).catch(() => {})
-  } catch (err) {
-    console.warn('PostgreSQL delete fallback active for tutor:', err)
-  }
 
   return { success: true, message: 'Tutor deleted successfully' }
 }

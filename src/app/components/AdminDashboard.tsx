@@ -202,12 +202,12 @@ export default function AdminDashboard({ onNavigate }: { onNavigate?: (tab: stri
     setLoading(true)
     try {
       const [statsRes, progRes, tutRes, assRes, txRes, usrRes] = await Promise.all([
-        fetch('/api/admin/stats').then(res => res.json()),
-        fetch('/api/admin/programs').then(res => res.json()),
-        fetch('/api/admin/tutors').then(res => res.json()),
-        fetch('/api/admin/assessments').then(res => res.json()),
-        fetch('/api/admin/transactions').then(res => res.json()),
-        fetch('/api/admin/users').then(res => res.json())
+        fetch('/api/admin/stats', { cache: 'no-store' }).then(res => res.json()),
+        fetch('/api/admin/programs', { cache: 'no-store' }).then(res => res.json()),
+        fetch('/api/admin/tutors', { cache: 'no-store' }).then(res => res.json()),
+        fetch('/api/admin/assessments', { cache: 'no-store' }).then(res => res.json()),
+        fetch('/api/admin/transactions', { cache: 'no-store' }).then(res => res.json()),
+        fetch('/api/admin/users', { cache: 'no-store' }).then(res => res.json())
       ])
 
       if (statsRes.stats) setStats(statsRes.stats)
@@ -339,9 +339,57 @@ export default function AdminDashboard({ onNavigate }: { onNavigate?: (tab: stri
   }
 
   // Tutor Handlers & Actions
+  const compressAvatarImage = (file: File, maxSize = 600, quality = 0.85): Promise<string | null> => {
+    return new Promise((resolve) => {
+      if (typeof window === 'undefined' || !file.type.startsWith('image/') || file.type === 'image/svg+xml') {
+        resolve(null)
+        return
+      }
+      const reader = new FileReader()
+      reader.onload = (ev) => {
+        const img = new Image()
+        img.onload = () => {
+          let { width, height } = img
+          if (width > maxSize || height > maxSize) {
+            if (width > height) {
+              height = Math.round((height * maxSize) / width)
+              width = maxSize
+            } else {
+              width = Math.round((width * maxSize) / height)
+              height = maxSize
+            }
+          }
+          const canvas = document.createElement('canvas')
+          canvas.width = width
+          canvas.height = height
+          const ctx = canvas.getContext('2d')
+          if (!ctx) {
+            resolve(null)
+            return
+          }
+          ctx.drawImage(img, 0, 0, width, height)
+          const dataUrl = canvas.toDataURL('image/jpeg', quality)
+          resolve(dataUrl)
+        }
+        img.onerror = () => resolve(null)
+        img.src = ev.target?.result as string
+      }
+      reader.onerror = () => resolve(null)
+      reader.readAsDataURL(file)
+    })
+  }
+
   const handleTutorImageUpload = async (file: File) => {
     try {
       setUploadingTutorPhoto(true)
+      // Compress large raster photos client-side so payload stays compact for Vercel & PostgreSQL
+      const compressedDataUrl = await compressAvatarImage(file)
+      if (compressedDataUrl) {
+        setTutorForm(prev => ({ ...prev, avatar: compressedDataUrl }))
+        triggerToast('Profile photo ready! Click Save Changes to apply.')
+        return
+      }
+
       const formData = new FormData()
       formData.append('file', file)
 
@@ -352,7 +400,7 @@ export default function AdminDashboard({ onNavigate }: { onNavigate?: (tab: stri
       const data = await res.json()
       if (data.success && data.url) {
         setTutorForm(prev => ({ ...prev, avatar: data.url }))
-        triggerToast('Profile photo uploaded!')
+        triggerToast('Profile photo uploaded! Click Save Changes to apply.')
       } else {
         triggerToast(data.error || 'Failed to upload photo.')
       }
@@ -412,9 +460,12 @@ export default function AdminDashboard({ onNavigate }: { onNavigate?: (tab: stri
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, status: nextStatus })
       })
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success !== false) {
         triggerToast(`Tutor status changed to ${nextStatus}.`)
         fetchDashboardData()
+      } else {
+        triggerToast(data.error || 'Failed to update tutor status.')
       }
     } catch (err) {
       triggerToast('Failed to update tutor status.')
@@ -428,9 +479,12 @@ export default function AdminDashboard({ onNavigate }: { onNavigate?: (tab: stri
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, verified: !currentVerified })
       })
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data.success !== false) {
         triggerToast(`Tutor verification updated!`)
         fetchDashboardData()
+      } else {
+        triggerToast(data.error || 'Failed to update verification.')
       }
     } catch (err) {
       triggerToast('Failed to update verification.')
@@ -464,7 +518,10 @@ export default function AdminDashboard({ onNavigate }: { onNavigate?: (tab: stri
           body: JSON.stringify({ id: editingTutor.id, ...payload })
         })
         const data = await res.json().catch(() => ({}))
-        if (res.ok) {
+        if (res.ok && data.success !== false) {
+          if (data.tutor) {
+            setTutors(prev => prev.map(t => (t.id === editingTutor.id ? data.tutor : t)))
+          }
           triggerToast('Educator profile updated successfully!')
           setShowTutorModal(false)
           setEditingTutor(null)
@@ -479,7 +536,7 @@ export default function AdminDashboard({ onNavigate }: { onNavigate?: (tab: stri
           body: JSON.stringify(payload)
         })
         const data = await res.json().catch(() => ({}))
-        if (res.ok) {
+        if (res.ok && data.success !== false) {
           triggerToast('New Vetted Educator profile created!')
           setShowTutorModal(false)
           setEditingTutor(null)
@@ -500,11 +557,12 @@ export default function AdminDashboard({ onNavigate }: { onNavigate?: (tab: stri
       return
     }
     try {
-      const res = await fetch(`/api/admin/tutors?id=${id}`, {
+      const res = await fetch(`/api/admin/tutors?id=${encodeURIComponent(id)}`, {
         method: 'DELETE'
       })
       const data = await res.json().catch(() => ({}))
-      if (res.ok) {
+      if (res.ok && data.success !== false) {
+        setTutors(prev => prev.filter(t => t.id !== id))
         triggerToast(`Educator "${name}" removed.`)
         fetchDashboardData()
       } else {

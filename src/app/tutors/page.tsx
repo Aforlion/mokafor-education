@@ -89,7 +89,7 @@ export default function TutorsPage() {
     async function loadTutors() {
       try {
         setLoading(true)
-        const res = await fetch('/api/tutors')
+        const res = await fetch('/api/tutors', { cache: 'no-store' })
         const data = await res.json()
         if (Array.isArray(data) && data.length > 0) {
           setTutors(data.map((t: any) => ({

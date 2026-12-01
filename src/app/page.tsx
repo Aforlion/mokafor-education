@@ -499,7 +499,7 @@ export default function MokaforPlatform() {
         if (searchGrade) query.set('grade', searchGrade)
         if (searchCurriculum) query.set('curriculum', searchCurriculum)
 
-        const res = await fetch(`/api/tutors?${query.toString()}`)
+        const res = await fetch(`/api/tutors?${query.toString()}`, { cache: 'no-store' })
         const data = await res.json()
         if (Array.isArray(data)) {
           setDbTutors(data)

@@ -9,7 +9,9 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url)
     const status = searchParams.get('status') || undefined
     const tutors = await getAllTutors(status)
-    return NextResponse.json(tutors)
+    return NextResponse.json(tutors, {
+      headers: { 'Cache-Control': 'no-store, max-age=0' }
+    })
   } catch (error: any) {
     console.error('Error fetching admin tutors:', error)
     return NextResponse.json({ error: error.message || 'Failed to fetch tutors' }, { status: 500 })
@@ -71,6 +73,10 @@ export async function POST(request: Request) {
       status: status || 'active'
     })
 
+    if (!result.success) {
+      return NextResponse.json(result, { status: 400 })
+    }
+
     return NextResponse.json(result)
   } catch (error: any) {
     console.error('Error creating admin tutor:', error)
@@ -113,6 +119,9 @@ export async function PUT(request: Request) {
     }
 
     const result = await updateTutor(id, data)
+    if (!result.success) {
+      return NextResponse.json(result, { status: 400 })
+    }
     return NextResponse.json(result)
   } catch (error: any) {
     console.error('Error updating admin tutor:', error)
@@ -138,6 +147,9 @@ export async function DELETE(request: Request) {
     }
 
     const result = await deleteTutor(id)
+    if (!result.success) {
+      return NextResponse.json(result, { status: 400 })
+    }
     return NextResponse.json(result)
   } catch (error: any) {
     console.error('Error deleting admin tutor:', error)
